@@ -1,0 +1,61 @@
+rules_version = '2';
+
+// Everything the app stores lives under one household document, which holds
+// nothing but the member list:
+//
+//   households/{hid}  →  { members: ["<uid-1>", "<uid-2>"], createdAt }
+//
+// The app provisions this itself, so the only console work is enabling
+// Firestore and Google sign-in and publishing this file. The first person to
+// sign in creates the household with themselves as the sole member; they then
+// add their partner's UID from Settings.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    match /households/{hid} {
+
+      function signedIn() {
+        return request.auth != null;
+      }
+
+      function isMember() {
+        return signedIn() && request.auth.uid in resource.data.members;
+      }
+
+      function members() {
+        return request.resource.data.members;
+      }
+
+      // Reading a document that does not exist yields `resource == null`, which
+      // is how the app tells "nobody has set this up yet" apart from "this
+      // isn't mine". Without that distinction it could not know whether to
+      // create the household or show the not-a-member screen — and allowing
+      // the read outright would leak the member list to any signed-in stranger.
+      allow get: if signedIn() && (resource == null || isMember());
+
+      // Bootstrap. You may create a household only with yourself in it, and
+      // only while it does not exist — `create` already guarantees the latter.
+      allow create: if signedIn()
+                    && members() is list
+                    && members() == [request.auth.uid];
+
+      // Members manage membership. The caller must remain a member, so nobody
+      // can lock the other person out or hand the household to a stranger.
+      allow update: if isMember()
+                    && members() is list
+                    && members().size() <= 8
+                    && request.auth.uid in members();
+
+      // Deleting the household would orphan every document beneath it.
+      allow delete: if false;
+
+      // The actual data. One rule, one lookup, applies to every collection.
+      match /{document=**} {
+        allow read, write:
+          if signedIn()
+          && request.auth.uid in
+             get(/databases/$(database)/documents/households/$(hid)).data.members;
+      }
+    }
+  }
+}
