@@ -1,25 +1,28 @@
 /**
- * Firestore adapter — live sync between two phones.
+ * Firestore adapter — live sync, and one deployment serving many households.
  *
- * Layout, all under `households/{hid}`:
+ * Layout:
  *
- *   (the household doc)  members: [uid, uid]
- *   meta/main            settings
- *   plans/{YYYY-MM}
- *   goals/{id}           flat, with a planId field
- *   incomes/{id}
- *   allocations/{id}
- *   templates/{id}
+ *   households/{randomId}       name, members: [uid, ...]
+ *     ├─ meta/main              settings
+ *     ├─ plans/{YYYY-MM}
+ *     ├─ goals/{id}             flat, with a planId field
+ *     ├─ incomes/{id}
+ *     ├─ allocations/{id}
+ *     └─ templates/{id}
  *
- * Goals are a flat collection rather than a subcollection of plans so the whole
- * household can be watched with six listeners and held in memory. At two users
+ * Goals are a flat collection rather than a subcollection of plans so a whole
+ * household can be watched with six listeners and held in memory. At a couple
  * and a few thousand documents that is far cheaper than paging, and it makes
  * the engine trivial — it always sees complete data.
  *
- * The household provisions itself: the first person to sign in creates it with
- * themselves as the only member, and adds their partner from Settings. The
- * rules in `firestore.rules` are what make that safe. Nobody has to hand-edit
- * an array in the Firebase console.
+ * ## Finding your household
+ *
+ * There is no directory and no fixed id. A signed-in account queries for the
+ * households listing it as a member; the rules only accept exactly that query,
+ * so nobody can enumerate or guess into anyone else's. No match means you're
+ * new — the app offers to start one, or to hand your code to whoever is
+ * inviting you.
  */
 
 import { initializeApp, type FirebaseApp } from 'firebase/app';
@@ -32,28 +35,32 @@ import {
   signOut as fbSignOut,
   getAuth,
   type Auth,
-  type User,
 } from 'firebase/auth';
 import {
   arrayRemove,
   arrayUnion,
   collection,
   doc,
-  getDoc,
+  getDocs,
   initializeFirestore,
   onSnapshot,
   persistentLocalCache,
   persistentMultipleTabManager,
+  query,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
   type Firestore,
 } from 'firebase/firestore';
 
 import { COLLECTIONS, EMPTY_DB, type CollName, type Db } from '../../types';
-import { firebaseConfig, householdId } from '../firebase';
+import { firebaseConfig } from '../firebase';
 import { normalise } from './cache';
-import type { Repo } from './types';
+import { newId, type HouseholdOption, type HouseholdState, type Repo } from './types';
+
+/** Which household this device last used, when an account is in several. */
+const PICK_KEY = 'expencia:household';
 
 let app: FirebaseApp | undefined;
 let db: Firestore | undefined;
@@ -74,35 +81,161 @@ function init() {
   return { db: db!, auth: auth! };
 }
 
-const household = (store: Firestore) => doc(store, 'households', householdId);
-const coll = (store: Firestore, name: CollName) => collection(household(store), name);
-const metaDoc = (store: Firestore) => doc(household(store), 'meta', 'main');
-
-/**
- * Make sure the household exists before anything tries to read beneath it.
- *
- * Three outcomes, and they must stay distinguishable:
- *   - not there    → we create it and become its first member
- *   - there, ours  → carry on
- *   - there, not ours → permission denied, which the UI turns into the
- *                       "here's your UID, ask to be added" screen
- */
-async function ensureHousehold(store: Firestore, user: User): Promise<void> {
-  const snapshot = await getDoc(household(store));
-  if (snapshot.exists()) return;
-
-  await setDoc(household(store), {
-    members: [user.uid],
-    createdAt: Date.now(),
-  });
-}
+const householdRef = (store: Firestore, id: string) => doc(store, 'households', id);
+const collRef = (store: Firestore, id: string, name: CollName) =>
+  collection(householdRef(store, id), name);
+const metaRef = (store: Firestore, id: string) =>
+  doc(householdRef(store, id), 'meta', 'main');
 
 export function createFirestoreRepo(): Repo {
   const { db: store, auth: authInstance } = init();
 
+  let uid: string | null = null;
+  let activeId: string | null = null;
+  let state: HouseholdState = { status: 'loading' };
+
+  const householdListeners = new Set<(s: HouseholdState) => void>();
+  const dataListeners = new Set<(db: Db) => void>();
+  const memberListeners = new Set<(uids: string[]) => void>();
+  let onDataError: ((message: string) => void) | undefined;
+
+  let dataUnsubs: (() => void)[] = [];
+
   // A popup blocked by the browser falls back to a full-page redirect; this
   // picks the result back up on the way in.
   void getRedirectResult(authInstance).catch(() => {});
+
+  function setState(next: HouseholdState) {
+    state = next;
+    householdListeners.forEach((fn) => fn(state));
+
+    const nextId = next.status === 'ready' ? next.id : null;
+    if (nextId !== activeId) {
+      activeId = nextId;
+      detachData();
+      if (activeId) attachData(activeId);
+      else {
+        dataListeners.forEach((fn) => fn(structuredClone(EMPTY_DB)));
+        memberListeners.forEach((fn) => fn([]));
+      }
+    }
+  }
+
+  function detachData() {
+    dataUnsubs.forEach((fn) => fn());
+    dataUnsubs = [];
+  }
+
+  function attachData(id: string) {
+    const current: Db = structuredClone(EMPTY_DB);
+    let reported = false;
+
+    const fail = (error: { code?: string; message: string }) => {
+      if (reported) return;
+      reported = true;
+      onDataError?.(
+        error.code === 'permission-denied' ? 'not-a-member' : error.message,
+      );
+    };
+
+    // Snapshots arrive independently; emit on each so the UI fills in
+    // progressively rather than waiting for the slowest collection.
+    const emit = () => {
+      const snapshot = normalise(structuredClone(current));
+      dataListeners.forEach((fn) => fn(snapshot));
+    };
+
+    dataUnsubs = COLLECTIONS.map((name) =>
+      onSnapshot(
+        collRef(store, id, name),
+        (snap) => {
+          current[name] = snap.docs.map((d) => ({ ...d.data(), id: d.id })) as never;
+          emit();
+        },
+        fail,
+      ),
+    );
+
+    dataUnsubs.push(
+      onSnapshot(
+        metaRef(store, id),
+        (snap) => {
+          const settings = snap.data()?.settings;
+          if (settings) current.settings = { ...EMPTY_DB.settings, ...settings };
+          emit();
+        },
+        fail,
+      ),
+    );
+
+    // The household document itself: member list and name, kept live so an
+    // invite or a rename shows up on the other phone without a reload.
+    dataUnsubs.push(
+      onSnapshot(
+        householdRef(store, id),
+        (snap) => {
+          const data = snap.data();
+          memberListeners.forEach((fn) => fn((data?.members as string[]) ?? []));
+
+          const name = (data?.name as string) || 'Household';
+          if (state.status === 'ready' && state.id === id && state.name !== name) {
+            state = { ...state, name };
+            householdListeners.forEach((fn) => fn(state));
+          }
+        },
+        () => memberListeners.forEach((fn) => fn([])),
+      ),
+    );
+
+    emit();
+  }
+
+  /** Work out which household(s) this account belongs to. */
+  async function resolve(): Promise<void> {
+    if (!uid) return setState({ status: 'loading' });
+
+    try {
+      const snap = await getDocs(
+        query(collection(store, 'households'), where('members', 'array-contains', uid)),
+      );
+
+      const options: HouseholdOption[] = snap.docs
+        .map((d) => ({ id: d.id, name: (d.data().name as string) || 'Household' }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      if (options.length === 0) return setState({ status: 'none' });
+
+      const saved = localStorage.getItem(PICK_KEY);
+      const picked =
+        options.find((o) => o.id === saved) ?? (options.length === 1 ? options[0] : null);
+
+      if (!picked) return setState({ status: 'choosing', options });
+
+      localStorage.setItem(PICK_KEY, picked.id);
+      setState({ status: 'ready', id: picked.id, name: picked.name, options });
+    } catch (error) {
+      setState({
+        status: 'error',
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  onAuthStateChanged(authInstance, (user) => {
+    uid = user?.uid ?? null;
+    if (!uid) {
+      localStorage.removeItem(PICK_KEY);
+      setState({ status: 'loading' });
+      return;
+    }
+    void resolve();
+  });
+
+  /** Guard for writes: never address a household we aren't in. */
+  function requireActive(): string {
+    if (!activeId) throw new Error('No household selected yet.');
+    return activeId;
+  }
 
   return {
     mode: 'firestore',
@@ -148,104 +281,90 @@ export function createFirestoreRepo(): Repo {
     },
 
     async signOut() {
+      localStorage.removeItem(PICK_KEY);
       await fbSignOut(authInstance);
     },
 
-    subscribe(onChange, onError) {
-      let dataUnsubs: (() => void)[] = [];
-      let cancelled = false;
+    household: {
+      subscribe(onChange) {
+        householdListeners.add(onChange);
+        onChange(state);
+        return () => householdListeners.delete(onChange);
+      },
 
-      const detach = () => {
-        dataUnsubs.forEach((fn) => fn());
-        dataUnsubs = [];
-      };
+      async create(name) {
+        if (!uid) throw new Error('Sign in first.');
 
-      const attach = (user: User) => {
-        const current: Db = structuredClone(EMPTY_DB);
-        let reported = false;
+        // Random id: households are found by membership query, never by
+        // guessing an id, so this never has to be typed or remembered.
+        const id = newId();
+        await setDoc(householdRef(store, id), {
+          name: name.trim() || 'Our Money',
+          members: [uid],
+          createdAt: Date.now(),
+        });
 
-        const fail = (error: { code?: string; message: string }) => {
-          if (reported) return;
-          reported = true;
-          onError?.(
-            error.code === 'permission-denied' ? 'not-a-member' : error.message,
-          );
-        };
+        localStorage.setItem(PICK_KEY, id);
+        await resolve();
+      },
 
-        // Snapshots arrive independently; emit on each so the UI fills in
-        // progressively rather than waiting for the slowest collection.
-        const emit = () => {
-          if (!cancelled) onChange(normalise(structuredClone(current)));
-        };
+      async choose(id) {
+        localStorage.setItem(PICK_KEY, id);
+        await resolve();
+      },
 
-        void ensureHousehold(store, user)
-          .then(() => {
-            if (cancelled) return;
+      async leave() {
+        const id = requireActive();
+        if (!uid) return;
+        await updateDoc(householdRef(store, id), { members: arrayRemove(uid) });
+        localStorage.removeItem(PICK_KEY);
+        await resolve();
+      },
 
-            dataUnsubs = COLLECTIONS.map((name) =>
-              onSnapshot(
-                coll(store, name),
-                (snap) => {
-                  current[name] = snap.docs.map((d) => ({
-                    ...d.data(),
-                    id: d.id,
-                  })) as never;
-                  emit();
-                },
-                fail,
-              ),
-            );
-
-            dataUnsubs.push(
-              onSnapshot(
-                metaDoc(store),
-                (snap) => {
-                  const settings = snap.data()?.settings;
-                  if (settings) {
-                    current.settings = { ...EMPTY_DB.settings, ...settings };
-                  }
-                  emit();
-                },
-                fail,
-              ),
-            );
-
-            emit();
-          })
-          .catch(fail);
-      };
-
-      const stopAuth = onAuthStateChanged(authInstance, (user) => {
-        detach();
-        if (user) attach(user);
-      });
-
-      return () => {
-        cancelled = true;
-        stopAuth();
-        detach();
-      };
+      async rename(name) {
+        await updateDoc(householdRef(store, requireActive()), {
+          name: name.trim() || 'Our Money',
+        });
+      },
     },
 
     members: {
       subscribe(onChange) {
-        return onSnapshot(
-          household(store),
-          (snap) => onChange((snap.data()?.members as string[]) ?? []),
-          () => onChange([]),
-        );
+        memberListeners.add(onChange);
+        onChange([]);
+        return () => memberListeners.delete(onChange);
       },
 
-      async add(uid) {
-        await updateDoc(household(store), { members: arrayUnion(uid) });
+      async add(memberUid) {
+        await updateDoc(householdRef(store, requireActive()), {
+          members: arrayUnion(memberUid),
+        });
       },
 
-      async remove(uid) {
-        await updateDoc(household(store), { members: arrayRemove(uid) });
+      async remove(memberUid) {
+        await updateDoc(householdRef(store, requireActive()), {
+          members: arrayRemove(memberUid),
+        });
       },
     },
 
+    subscribe(onChange, onError) {
+      dataListeners.add(onChange);
+      onDataError = onError;
+
+      // Late subscribers still get current data rather than waiting for the
+      // next snapshot.
+      if (!activeId) onChange(structuredClone(EMPTY_DB));
+
+      return () => {
+        dataListeners.delete(onChange);
+        if (dataListeners.size === 0) detachData();
+      };
+    },
+
     async apply(writes) {
+      const id = requireActive();
+
       // One batch = one atomic commit. Firestore caps a batch at 500 writes;
       // a month close on a household this size is nowhere near that.
       const batch = writeBatch(store);
@@ -254,13 +373,11 @@ export function createFirestoreRepo(): Repo {
 
       for (const w of writes) {
         if (w.kind === 'meta') {
-          metaPayload = {
-            settings: { ...w.data.settings, updatedAt: stamp },
-          };
+          metaPayload = { settings: { ...w.data.settings, updatedAt: stamp } };
           continue;
         }
 
-        const ref = doc(coll(store, w.coll), w.id);
+        const ref = doc(collRef(store, id, w.coll), w.id);
         if (w.kind === 'delete') batch.delete(ref);
         else batch.set(ref, { ...w.data, updatedAt: stamp }, { merge: true });
       }
@@ -268,7 +385,7 @@ export function createFirestoreRepo(): Repo {
       if (metaPayload) {
         // setDoc with merge creates the meta document on first write, so there
         // is no separate provisioning step.
-        batch.set(metaDoc(store), metaPayload, { merge: true });
+        batch.set(metaRef(store, id), metaPayload, { merge: true });
       }
 
       await batch.commit();

@@ -20,8 +20,6 @@ export const firebaseConfig = {
   appId: env.VITE_FIREBASE_APP_ID as string,
 };
 
-export const householdId = (env.VITE_HOUSEHOLD_ID as string) || 'home';
-
 export const hasFirebaseConfig = Boolean(
   firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId,
 );

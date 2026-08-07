@@ -101,8 +101,8 @@ export default function Members() {
             <li className="flex gap-2.5">
               <span className="text-slate-600">2.</span>
               <span>
-                They'll see an <em>Almost there</em> screen with a long code.
-                They tap it to copy and send it to you.
+                They pick <em>Someone is inviting me</em>, tap the code to copy
+                it, and send it to you.
               </span>
             </li>
             <li className="flex gap-2.5">

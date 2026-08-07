@@ -1,7 +1,14 @@
 import { create } from 'zustand';
 
 import { createRepo } from '../lib/repo';
-import type { AuthState, Repo, RepoMode, SyncState, Write } from '../lib/repo/types';
+import type {
+  AuthState,
+  HouseholdState,
+  Repo,
+  RepoMode,
+  SyncState,
+  Write,
+} from '../lib/repo/types';
 import { currentPlanId, nextPlanId } from '../engine/period';
 import { DEFAULT_SETTINGS, EMPTY_DB, type HydratedDb } from '../types';
 import { hydrate } from './hydrate';
@@ -21,6 +28,8 @@ interface State {
   sync: SyncState | null;
   /** Household member UIDs. Null on backends without a notion of membership. */
   members: string[] | null;
+  /** Which household we're in. Null on single-tenant backends. */
+  household: HouseholdState | null;
   db: HydratedDb;
 
   tab: TabId;
@@ -36,6 +45,10 @@ interface State {
   syncNow: () => Promise<void>;
   addMember: (uid: string) => Promise<boolean>;
   removeMember: (uid: string) => Promise<void>;
+  createHousehold: (name: string) => Promise<void>;
+  chooseHousehold: (id: string) => Promise<void>;
+  leaveHousehold: () => Promise<void>;
+  renameHousehold: (name: string) => Promise<void>;
 
   setTab: (tab: TabId) => void;
   setPlanId: (planId: string) => void;
@@ -53,6 +66,7 @@ export const useStore = create<State>((set) => ({
   auth: { status: 'loading' },
   sync: null,
   members: null,
+  household: null,
   db: EMPTY_HYDRATED,
 
   tab: 'home',
@@ -71,6 +85,7 @@ export const useStore = create<State>((set) => ({
     repo.subscribeAuth((auth) => set({ auth }));
     repo.subscribeSync?.((sync) => set({ sync }));
     repo.members?.subscribe((members) => set({ members }));
+    repo.household?.subscribe((household) => set({ household }));
     repo.subscribe(
       (db) => set({ db: hydrate(db), ready: true, dataError: null }),
       (dataError) => set({ dataError, ready: true }),
@@ -96,6 +111,34 @@ export const useStore = create<State>((set) => ({
     try {
       await repo?.members?.remove(uid);
       set({ toast: 'Removed' });
+    } catch (error) {
+      set({ toast: describe(error) });
+    }
+  },
+
+  async createHousehold(name) {
+    try {
+      await repo?.household?.create(name);
+    } catch (error) {
+      set({ toast: describe(error) });
+    }
+  },
+
+  async chooseHousehold(id) {
+    await repo?.household?.choose(id);
+  },
+
+  async leaveHousehold() {
+    try {
+      await repo?.household?.leave();
+    } catch (error) {
+      set({ toast: describe(error) });
+    }
+  },
+
+  async renameHousehold(name) {
+    try {
+      await repo?.household?.rename(name);
     } catch (error) {
       set({ toast: describe(error) });
     }
@@ -142,4 +185,16 @@ export const selectPlan = (state: State) =>
 
 export const useDb = () => useStore((s) => s.db);
 export const useSettings = () => useStore((s) => s.db.settings);
+
+/**
+ * The household's name has two possible homes: on multi-tenant backends it
+ * lives on the household document, where the picker can read it without
+ * opening the household; everywhere else it's just a setting. This is the one
+ * place that decides which.
+ */
+export const useHouseholdName = () =>
+  useStore((s) =>
+    s.household?.status === 'ready' ? s.household.name : s.db.settings.householdName,
+  );
+
 export { currentPlanId };

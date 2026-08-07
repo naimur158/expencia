@@ -32,8 +32,8 @@ export default function SignIn() {
       )}
 
       <p className="mt-6 text-[11px] leading-relaxed text-slate-600">
-        Only the two of you can open this. The first to sign in sets up the
-        household; the second gets a code to send over.
+        Sign in and you get your own household — nobody else can see it. Invite
+        one person to share it with you.
       </p>
     </div>
   );

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 
-import { useStore } from '../../store/useStore';
+import { useHouseholdName, useStore } from '../../store/useStore';
 import { saveSettings } from '../../store/ops';
 import { formatMoney } from '../../engine/money';
 import { STRATEGY_HINT, STRATEGY_LABEL, TAG_STYLE, type Settings, type Strategy, type Template } from '../../types';
@@ -32,6 +32,12 @@ export default function SettingsScreen() {
   const notify = useStore((s) => s.notify);
   const sync = useStore((s) => s.sync);
   const syncNow = useStore((s) => s.syncNow);
+  const household = useStore((s) => s.household);
+  const chooseHousehold = useStore((s) => s.chooseHousehold);
+  const renameHousehold = useStore((s) => s.renameHousehold);
+  const leaveHousehold = useStore((s) => s.leaveHousehold);
+  const members = useStore((s) => s.members);
+  const householdName = useHouseholdName();
   const settings = db.settings;
   const connection = loadConnection();
 
@@ -41,6 +47,7 @@ export default function SettingsScreen() {
   const [newCategory, setNewCategory] = useState('');
   const [connectOpen, setConnectOpen] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const patch = (fields: Partial<Settings>, message?: string) =>
@@ -89,8 +96,14 @@ export default function SettingsScreen() {
         <Card className="space-y-4">
           <Field label="Name">
             <TextInput
-              value={settings.householdName}
-              onChange={(e) => patch({ householdName: e.target.value })}
+              value={householdName}
+              maxLength={40}
+              onChange={(e) => {
+                // On a multi-tenant backend the name lives on the household
+                // document so the picker can read it; elsewhere it's a setting.
+                if (household) void renameHousehold(e.target.value);
+                else patch({ householdName: e.target.value });
+              }}
             />
           </Field>
           <Field label="Currency symbol">
@@ -101,6 +114,21 @@ export default function SettingsScreen() {
               onChange={(e) => patch({ currency: e.target.value })}
             />
           </Field>
+
+          {household?.status === 'ready' && household.options.length > 1 && (
+            <Field label="Switch household">
+              <Select
+                value={household.id}
+                onChange={(e) => void chooseHousehold(e.target.value)}
+              >
+                {household.options.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
         </Card>
       </section>
 
@@ -280,6 +308,12 @@ export default function SettingsScreen() {
                 <Button onClick={() => void signOut()}>Sign out</Button>
               </div>
               <Members />
+              <button
+                onClick={() => setLeaving(true)}
+                className="min-h-11 text-left text-xs text-slate-500 hover:text-rose-300"
+              >
+                Leave this household
+              </button>
             </>
           )}
 
@@ -345,6 +379,33 @@ export default function SettingsScreen() {
       />
 
       <GitHubConnect open={connectOpen} onClose={() => setConnectOpen(false)} />
+
+      <Confirm
+        open={leaving}
+        title="Leave this household?"
+        confirmLabel="Leave"
+        onCancel={() => setLeaving(false)}
+        onConfirm={() => {
+          void leaveHousehold();
+          setLeaving(false);
+        }}
+        body={
+          <div className="space-y-2">
+            <p>
+              You'll lose access to <strong className="text-slate-100">
+                {householdName}
+              </strong>{' '}
+              and can start or join another. Nothing in it is deleted.
+            </p>
+            {members?.length === 1 && (
+              <p className="text-amber-300">
+                You're the only member. Once you leave, nobody can get back into
+                this household or its data.
+              </p>
+            )}
+          </div>
+        }
+      />
 
       <Confirm
         open={disconnecting}

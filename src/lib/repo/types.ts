@@ -72,7 +72,7 @@ export interface Repo {
   syncNow?(): Promise<void>;
 
   /**
-   * Present only on backends with a real notion of membership. Lets the couple
+   * Present only on backends with a real notion of membership. Lets a couple
    * manage who's in the household from inside the app, instead of hand-editing
    * an array in a vendor console.
    */
@@ -81,7 +81,34 @@ export interface Repo {
     add(uid: string): Promise<void>;
     remove(uid: string): Promise<void>;
   };
+
+  /**
+   * Present on backends where one deployment serves many separate households.
+   * The app is a public URL: anyone can sign in, and gets their own.
+   */
+  household?: {
+    subscribe(onChange: (state: HouseholdState) => void): () => void;
+    create(name: string): Promise<void>;
+    choose(id: string): Promise<void>;
+    leave(): Promise<void>;
+    rename(name: string): Promise<void>;
+  };
 }
+
+export interface HouseholdOption {
+  id: string;
+  name: string;
+}
+
+export type HouseholdState =
+  /** Still working out which household this account belongs to. */
+  | { status: 'loading' }
+  /** Signed in, but in no household yet: create one, or get invited to one. */
+  | { status: 'none' }
+  /** In more than one. Rare, but it has to be resolvable. */
+  | { status: 'choosing'; options: HouseholdOption[] }
+  | { status: 'ready'; id: string; name: string; options: HouseholdOption[] }
+  | { status: 'error'; error: string };
 
 export function newId(): string {
   // crypto.randomUUID needs a secure context; localhost and https both qualify.

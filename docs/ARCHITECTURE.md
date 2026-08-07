@@ -46,7 +46,8 @@ Both people add and edit goals freely.
 | Decision | Choice |
 |---|---|
 | Backend | **Firebase Firestore** + Google sign-in. Realtime, offline-capable, free at this scale, and nothing for either person to manage day to day. |
-| Provisioning | The app creates its own household on first sign-in and members are added from Settings — the console work is enable-two-services-and-paste-rules, nothing more |
+| Tenancy | **Multi-tenant.** The URL is public; anyone who signs in gets their own household. No fixed household id, no config, complete isolation between them. |
+| Provisioning | The app creates households itself and members are added from Settings — the console work is enable-two-services-and-paste-rules, nothing more |
 | Fallbacks | A private GitHub repo as the database for anyone avoiding Google; localStorage when nothing is configured |
 | Hosting | GitHub Pages from a **public** app repo — Pages won't publish from a private repo on the Free plan, and the code holds nothing sensitive |
 | Income model | Freelance project payments only (irregular). No salary. |
@@ -214,7 +215,7 @@ Firestore, single `households/{hid}` root. All app data is scoped under it, so
 the security rule is one clause and adding a third person later is trivial.
 
 ```
-households/{hid}            ← created by hand; holds members: [uid, uid]
+households/{randomId}       → { name, members: [uid, ...], createdAt }
   ├─ meta/main              → { settings }
   ├─ templates/{tid}        → recurring goal blueprints
   ├─ plans/{YYYY-MM}        → title, description, note, status, expectedIncome
@@ -228,9 +229,8 @@ whole household can be watched with six listeners and held in memory. At two
 users and a few thousand documents that is cheaper than paging, and it makes the
 engine trivial — it always sees complete data.
 
-The household document is deliberately *outside* the rule's match pattern, so
-the member list can only be edited from the Firebase console. Adding a person is
-a deliberate act, not something a bug in the client can do.
+Household ids are random and never typed, shared or guessed. An account finds
+its household by querying for the ones listing it as a member — see §9.
 
 ### The one rule: everything derives from the ledger
 
@@ -543,17 +543,16 @@ Firebase web config (apiKey etc.) is **public by design** — it's an identifier
 not a secret, and every deployed Firebase app ships it. Access is controlled
 entirely by rules:
 
-Everything hangs off one household document holding nothing but a member list.
-The full rules are in [`firestore.rules`](../firestore.rules); the shape is:
+Everything hangs off one household document holding nothing but a name and a
+member list. The full rules are in [`firestore.rules`](../firestore.rules); the
+shape is:
 
 ```js
 match /households/{hid} {
-  // A non-existent doc reads as `resource == null`, which is how the app tells
-  // "nobody has set this up" from "this isn't mine" — without leaking the
-  // member list to any signed-in stranger who guesses the household id.
-  allow get:    if signedIn() && (resource == null || isMember());
+  allow get:    if isMember();
+  allow list:   if isMember();          // see below
   allow create: if signedIn() && members() == [request.auth.uid];
-  allow update: if isMember() && request.auth.uid in members();
+  allow update: if isMember() && members().size() >= 1;
   allow delete: if false;
 
   match /{document=**} {
@@ -563,28 +562,45 @@ match /households/{hid} {
 }
 ```
 
+### Multi-tenancy without a directory
+
+The deployment is a public URL, so it has to serve any number of unrelated
+households and keep them invisible to each other. There is no fixed household
+id and nothing to configure.
+
+The trick is `allow list`. Firestore evaluates rules **per candidate document**
+and rejects any query it cannot prove will only return permitted ones. So
+`where('members', 'array-contains', <own uid>)` is accepted — every document it
+could return satisfies `isMember()` — while a bare listing of `households` is
+refused outright. That single line gives each account a private lookup of "which
+households am I in" with no directory to leak and no id to guess.
+
 ### Why it provisions itself
 
-The obvious design — create the household by hand in the console with both UIDs
-— means anyone setting this up has to understand Firestore's data browser before
-they can add a single expense. That's a bad first five minutes.
+The obvious alternative — create each household by hand in the console — means
+anyone setting this up has to understand Firestore's data browser before adding
+a single expense. That's a bad first five minutes, and it doesn't scale past one
+household anyway.
 
 So the rules allow a **bootstrap**: you may create a household only with
-yourself as its sole member, and only when it doesn't exist. The first person to
-sign in becomes the household; they add their partner from Settings by pasting
-the UID the app hands that person on the way in. Existing members can change the
-member list, and the `request.auth.uid in members()` clause on update means
-nobody can remove themselves — so neither person can lock the other out or hand
-the household to someone else.
+yourself as its sole member. New accounts are asked outright whether they're
+starting one or being invited into one; being invited just means an existing
+member pastes the UID the app showed them.
 
-Net effect: the console work is *enable Firestore, enable Google sign-in, paste
-the rules*. No hand-built documents.
+Deliberately *not* auto-creating on first sign-in: a partner who signs in before
+the invite arrives would otherwise land in their own silent empty household, and
+then belong to two once it did.
 
 ### Blast radius
 
-An attacker with the config and a Google account gets nothing: they can create
-their own empty household, and that's it. They cannot read, guess their way
-into, or join yours.
+Someone with the config and a Google account can create their own empty
+household. That is the entire extent of it — they cannot read yours, enumerate
+it, guess into it, or join without an existing member adding them.
+
+The real cost of a public URL is quota, not privacy: everyone shares the
+project's free tier (50k reads, 20k writes a day). Spark has no billing
+attached, so exhaustion means the app pauses until the daily reset, never a
+charge. An email allowlist in the rules closes it off if that ever matters.
 
 Either backend can be swapped for a Cloudflare Worker + D1 with near-zero
 changes, because all the money logic sits above the storage interface.
@@ -622,7 +638,8 @@ changes, because all the money logic sits above the storage interface.
 - Vite + React + Tailwind scaffold, PWA manifest and icons
 - Allocation engine with tier order, three strategies, anti-scatter — 83 tests
 - Repository layer: Firestore, GitHub and localStorage behind one interface
-- Self-provisioning household + in-app member management
+- Multi-tenant households: create-or-join onboarding, in-app member management,
+  switching and leaving, all isolated by a membership query
 - Serverless sync for the GitHub backend: merge, tombstones, repair pass,
   sha-based conflict handling
 - Derived ledger (goal funding, income usage, pool) with an invariant test
@@ -652,13 +669,13 @@ a personal account, so they aren't automatable:
 
 1. **Firebase project** — create it, enable Firestore and Google sign-in, paste
    [`firestore.rules`](../firestore.rules), copy the web config. No documents
-   are created by hand.
+   are created by hand, and there is no household id to choose.
 2. **Public app repo** — `expencia`, Pages source *GitHub Actions*, Firebase
    config as Actions secrets.
 3. **Authorized domain** — add `<user>.github.io` in Firebase Auth settings, or
    sign-in works locally and fails in production.
-4. **Add your partner** — they sign in, send you the code the app shows them,
-   you paste it under Settings → Members.
+4. **Start a household**, then add your partner: they sign in, send you the code
+   the app shows them, you paste it under Settings → Members.
 
 Step-by-step in [`README.md`](../README.md), and written up as a delegable brief
 in [`SETUP-PROMPT.md`](SETUP-PROMPT.md).
