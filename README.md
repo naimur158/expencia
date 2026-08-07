@@ -76,8 +76,7 @@ sign-in screen instead of the device-only banner.
 3. **Settings → Secrets and variables → Actions**, one secret per line of your
    `.env`: `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`,
    `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`,
-   `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`,
-   `VITE_HOUSEHOLD_ID`.
+   `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`.
 4. **Firebase → Authentication → Settings → Authorized domains** → add
    `<your-username>.github.io`, or sign-in works locally and fails on the live
    site.
@@ -89,22 +88,42 @@ Push to `main` and it deploys to `https://<your-username>.github.io/expencia/`.
 
 ### 4. Both of you
 
-1. You sign in first. The app creates the household with you in it.
-2. Your partner signs in on their phone. They get an **Almost there** screen
-   with a code — they tap to copy and send it over.
+1. You sign in and pick **Start a household**. Name it.
+2. Your partner signs in on their phone and picks **Someone is inviting me**.
+   They get a code — tap to copy, send it over.
 3. You: **Settings → Members → Add**, paste, save.
 4. They reload. Done — edits show up on the other phone in about a second.
 
 Then Chrome menu → **Add to Home screen** on both phones.
 
+---
+
+## Anyone else can use it too
+
+The URL is public and the app is multi-tenant. Anyone who opens it, signs in
+with Google and picks *Start a household* gets their own — separate data,
+separate members, invisible to you and to each other. Nothing to configure, and
+you never see their money or they yours.
+
+There's no fixed household id anywhere. An account finds its household by
+querying for the ones listing it as a member, and the rules accept only that
+exact query — so households can't be enumerated, guessed into, or joined without
+an invite from someone already inside.
+
+**What sharing it costs you.** Everyone runs on your Firebase project, so they
+consume your free-tier quota: 50k document reads and 20k writes a day, 1 GB
+stored. A couple uses a rounding error of that. The Spark plan has no billing
+attached, so the worst case if it were ever exhausted is that the app stops
+working until the quota resets the next day — never a bill. If you ever want to
+close it off, add an email allowlist to `firestore.rules`.
+
 ### About the Firebase keys
 
 They're public identifiers, not credentials — every deployed Firebase app ships
 them. What protects the data is [`firestore.rules`](firestore.rules): only UIDs
-in the household's `members` array can read or write anything, the member list
-can only be changed by an existing member, and nobody can remove themselves to
-lock the other person out. Keeping the keys in Actions secrets is tidiness, not
-security.
+in a household's `members` array can read or write anything in it, and the
+member list can only be changed from inside. Keeping the keys in Actions secrets
+is tidiness, not security.
 
 ---
 

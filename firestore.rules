@@ -1,14 +1,13 @@
 rules_version = '2';
 
-// Everything the app stores lives under one household document, which holds
-// nothing but the member list:
+// Multi-tenant. Anyone with a Google account can sign in and get their own
+// household; households are completely isolated from one another.
 //
-//   households/{hid}  →  { members: ["<uid-1>", "<uid-2>"], createdAt }
+//   households/{randomId}  →  { name, members: ["<uid>", ...], createdAt }
 //
-// The app provisions this itself, so the only console work is enabling
-// Firestore and Google sign-in and publishing this file. The first person to
-// sign in creates the household with themselves as the sole member; they then
-// add their partner's UID from Settings.
+// A user finds their household by querying for the ones listing them — there is
+// no directory, and no way to enumerate or guess into someone else's. Everything
+// the app stores lives in subcollections beneath the household document.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -26,27 +25,32 @@ service cloud.firestore {
         return request.resource.data.members;
       }
 
-      // Reading a document that does not exist yields `resource == null`, which
-      // is how the app tells "nobody has set this up yet" apart from "this
-      // isn't mine". Without that distinction it could not know whether to
-      // create the household or show the not-a-member screen — and allowing
-      // the read outright would leak the member list to any signed-in stranger.
-      allow get: if signedIn() && (resource == null || isMember());
+      allow get: if isMember();
 
-      // Bootstrap. You may create a household only with yourself in it, and
-      // only while it does not exist — `create` already guarantees the latter.
+      // Membership lookup. Rules run per candidate document, and Firestore only
+      // accepts a query it can prove will never return a denied document — so
+      // this permits `where('members', 'array-contains', <own uid>)` and
+      // rejects any attempt to list households generally.
+      allow list: if isMember();
+
+      // Anyone signed in may start a household, with themselves as its only
+      // member. The random document id means nobody else can guess it, and
+      // `create` already guarantees it does not exist.
       allow create: if signedIn()
                     && members() is list
                     && members() == [request.auth.uid];
 
-      // Members manage membership. The caller must remain a member, so nobody
-      // can lock the other person out or hand the household to a stranger.
+      // Members manage membership: inviting a partner, or leaving. A household
+      // may not be emptied out of existence, which would orphan its data.
+      //
+      // Note that a member can remove another member. That is not a meaningful
+      // extra risk — anyone in your household can already read and delete
+      // everything in it — and it's what lets you undo a mistyped invite.
       allow update: if isMember()
                     && members() is list
-                    && members().size() <= 8
-                    && request.auth.uid in members();
+                    && members().size() >= 1
+                    && members().size() <= 8;
 
-      // Deleting the household would orphan every document beneath it.
       allow delete: if false;
 
       // The actual data. One rule, one lookup, applies to every collection.

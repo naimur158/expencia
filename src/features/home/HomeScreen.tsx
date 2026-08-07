@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 
-import { useStore } from '../../store/useStore';
+import { useHouseholdName, useStore } from '../../store/useStore';
 import { goalsOf, planById } from '../../store/hydrate';
 import { remainingOf, fundingQueue } from '../../engine/allocate';
 import { summarise } from '../../engine/feasibility';
@@ -25,6 +25,7 @@ export default function HomeScreen() {
   const mode = useStore((s) => s.mode);
   const setTab = useStore((s) => s.setTab);
   const setPlanId = useStore((s) => s.setPlanId);
+  const householdName = useHouseholdName();
   const currency = db.settings.currency;
 
   const [incomeOpen, setIncomeOpen] = useState(false);
@@ -55,7 +56,7 @@ export default function HomeScreen() {
     <div className="space-y-4 pt-2">
       <header className="flex items-start justify-between pt-1">
         <div>
-          <p className="text-xs text-slate-500">{db.settings.householdName}</p>
+          <p className="text-xs text-slate-500">{householdName}</p>
           <h1 className="text-xl font-semibold text-slate-100">
             {greeting()}
           </h1>

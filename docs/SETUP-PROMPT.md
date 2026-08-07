@@ -60,7 +60,9 @@ household itself on first sign-in — that's what the rules in step 5 are for.
    | `VITE_FIREBASE_STORAGE_BUCKET` | `storageBucket` |
    | `VITE_FIREBASE_MESSAGING_SENDER_ID` | `messagingSenderId` |
    | `VITE_FIREBASE_APP_ID` | `appId` |
-   | `VITE_HOUSEHOLD_ID` | `home` |
+
+   There is no household id to set — the app is multi-tenant and each account
+   gets its own household on first sign-in.
 
 10. Also write the same values into a local `.env` (copy `.env.example`), so
     `npm run dev` uses Firebase too. `.env` is gitignored — don't commit it.
@@ -70,23 +72,31 @@ household itself on first sign-in — that's what the rules in step 5 are for.
 11. Push to `main` and watch the Actions run. It runs `npm test` before
     building; if tests fail, stop and show me the output rather than working
     around it.
-12. Open `https://<my-username>.github.io/expencia/` and sign in with Google.
-    I should land on an empty Home screen, not an error.
-13. Confirm in **Firestore → Data** that a `households/home` document now exists
-    with my UID in a `members` array. The app should have created it. If it
-    didn't, the rules from step 5 didn't publish correctly — check that before
-    creating anything manually.
-14. Add a goal and an income in the app, and confirm documents appear under
-    `households/home/goals` and `households/home/incomes`.
+12. Open `https://<my-username>.github.io/expencia/`, sign in with Google, and
+    choose **Start a household**. I should land on an empty Home screen, not an
+    error.
+13. Confirm in **Firestore → Data** that a `households/<random-id>` document now
+    exists with my UID in a `members` array. The app creates it. If it didn't,
+    the rules from step 5 didn't publish correctly — check that before creating
+    anything by hand.
+14. Add a goal and an income in the app, and confirm documents appear under that
+    household's `goals` and `incomes` subcollections.
 
 ### Part 4 — Add my girlfriend
 
-15. She opens the same URL on her phone and signs in with her own Google
-    account. She'll see an "Almost there" screen with a code — that's her UID.
-    She taps it to copy and sends it to me.
+15. She opens the same URL on her phone, signs in with her own Google account,
+    and chooses **Someone is inviting me**. She gets a code — she taps to copy
+    and sends it to me.
 16. On my phone: **Settings → Members → Add**, paste her code, save.
 17. She reloads and should see the same data. Both of us then use Chrome's
     **Add to Home screen** to install it.
+
+### Part 5 — Confirm other people are isolated
+
+18. The app is multi-tenant on purpose: I want to be able to share the link.
+    Please verify that with a third Google account — sign in, choose **Start a
+    household**, and confirm it sees an empty plan, *not* mine. Then confirm my
+    account still can't see theirs.
 
 ### Report back
 
